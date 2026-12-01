@@ -25,7 +25,7 @@ function stripModuleSyntax(source) {
 // ===================== EdgeOne 产物 =====================
 const EDGEONE_ROUTER = `
 export default async function onRequest(context){
-  const r = await handleApi(context);
+  const r = await handleApi({ ...context, runtime: 'edgeone' });
   if(r) return r;
   return new Response(JSON.stringify({error:'Not Found'}),{status:404,headers:{'Content-Type':'application/json; charset=UTF-8','Access-Control-Allow-Origin':'*'}});
 }

@@ -130,6 +130,8 @@ async function handleHealth(context) {
   const kv = getKV(context);
   const globalKv = typeof NAV_LINKS === 'undefined' ? null : NAV_LINKS;
   const diagnostics = {
+    // 平台标识由入口注入（cloudflare / edgeone），便于确认部署形态
+    runtime: (context && context.runtime) || 'unknown',
     kvBound: !!kv,
     // 绑定排查用：逐项报告各取值来源的形态（不回显值）
     kvSources: {

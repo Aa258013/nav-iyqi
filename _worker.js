@@ -104,7 +104,7 @@ async function serveAsset(request, env, pathname, method) {
 export default {
   async fetch(request, env) {
     // 命中的 /api/ 路由（含 OPTIONS 预检）由内核直接返回；未命中返回 null
-    const apiResponse = await handleApi({ request, env });
+    const apiResponse = await handleApi({ request, env, runtime: 'cloudflare' });
     if (apiResponse) return apiResponse;
 
     const { pathname } = new URL(request.url);
