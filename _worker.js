@@ -6,6 +6,23 @@ import { DEFAULT_LINKS, DEFAULT_SETTINGS } from './shared/core.js';
 
 const resolveAssets = (env) => env.STATIC || env.ASSETS;
 
+// 敏感路径拦截：源码 / 配置 / 日志绝不对外提供。
+// 不能只靠 .assetsignore —— 实测 Cloudflare Pages 的 Git 集成构建不读取该文件，
+// /shared/*、/scripts/*、/wrangler.toml、/package.json、/README.md 会被直接下载。
+// 故在 Worker 层强制拦截（对 Pages 与 Workers 两种部署都生效）。
+const BLOCKED_PREFIXES = ['/shared/', '/scripts/', '/edge-functions/'];
+const BLOCKED_FILES = new Set([
+  '/_worker.js', '/wrangler.toml', '/wrangler.workers.toml', '/edgeone.json',
+  '/package.json', '/package-lock.json', '/pnpm-lock.yaml',
+  '/README.md', '/LICENSE', '/.gitignore', '/.assetsignore',
+  '/nav-iyqi.log', '/.dev.vars', '/.dev.vars.example'
+]);
+
+function isBlocked(pathname) {
+  if (BLOCKED_FILES.has(pathname)) return true;
+  return BLOCKED_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+}
+
 function notFound() {
   return new Response(JSON.stringify({ error: 'Not Found' }), {
     status: 404,
@@ -56,6 +73,7 @@ async function injectBoot(html, env) {
 }
 
 async function serveAsset(request, env, pathname, method) {
+  if (isBlocked(pathname)) return new Response('Not Found', { status: 404 });
   const assets = resolveAssets(env);
   if (!assets) return new Response('Not Found', { status: 404 });
   if (method !== 'GET') return assets.fetch(request);
