@@ -4,11 +4,12 @@
   "description": "临渊羡鱼 · 导航页 - 带后台管理的个人导航网站",
   "private": true,
   "scripts": {
-    "dev": "wrangler pages dev .",
-    "deploy": "wrangler pages deploy .",
-    "kv:create": "wrangler kv:namespace create NAV_LINKS",
-    "secret:set": "wrangler secret put JWT_SECRET",
-    "build": "node scripts/build.js"
+    "dev": "wrangler pages dev . --local",
+    "build": "node scripts/build.js",
+    "deploy:workers": "wrangler deploy",
+    "deploy:pages": "wrangler pages deploy . --project-name nav",
+    "kv:create": "wrangler kv namespace create NAV_LINKS",
+    "secret:set": "wrangler pages secret put JWT_SECRET"
   },
   "keywords": [
     "navigation",

@@ -1,0 +1,18 @@
+# 静态资源发布排除表：防止源码、配置与日志被当作公开静态资源暴露
+_worker.js
+wrangler.toml
+edgeone.json
+shared/
+scripts/
+edge-functions/
+package.json
+package-lock.json
+pnpm-lock.yaml
+node_modules/
+README.md
+LICENSE
+.gitignore
+.git/
+.dev.vars
+.dev.vars.example
+nav-iyqi.log

@@ -1,7 +1,6 @@
 // ===== 平台无关核心逻辑（唯一来源）=====
-// Cloudflare（_worker.js）与 EdgeOne（edge-functions/*）共用本文件。
-// 本文件不直接部署；由 scripts/build-backends.js 内联到两个平台的产物中。
-// 修改后必须运行：node scripts/build-backends.js
+// Cloudflare（_worker.js 直接 import）与 EdgeOne（scripts/build.js 内联）共用本文件。
+// 修改后必须运行：node scripts/build.js
 
 // 存储只做截断校验，不做 HTML 转义（转义由渲染端 textContent 负责，避免双重转义）
 function sanitizeLink(link) {
@@ -14,7 +13,7 @@ function sanitizeLink(link) {
   };
 }
 
-function sanitizeSettings(settings) {
+export function sanitizeSettings(settings) {
   return {
     title: String(settings.title || '').substring(0, 100),
     subtitle: String(settings.subtitle || '').substring(0, 200),
@@ -32,7 +31,7 @@ function isValidUrl(str) {
 const MAX_LINKS = 200;
 
 // 逐个校验链接，返回 { links } 或 { error }
-function validateLinks(input) {
+export function validateLinks(input) {
   if (!Array.isArray(input)) return { error: '无效的数据格式' };
   if (input.length > MAX_LINKS) return { error: `链接数量不能超过 ${MAX_LINKS} 个` };
   const cleaned = [];
@@ -96,7 +95,7 @@ function hmacKey(secret, usage) {
   );
 }
 
-const TOKEN_TTL_SECONDS = 3600;
+export const TOKEN_TTL_SECONDS = 3600;
 
 async function jwtSign(payload, secret) {
   const head = strToB64url(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
@@ -107,7 +106,7 @@ async function jwtSign(payload, secret) {
   return data + '.' + bytesToB64url(new Uint8Array(sig));
 }
 
-async function jwtVerify(token, secret) {
+export async function jwtVerify(token, secret) {
   const parts = String(token).split('.');
   if (parts.length !== 3) throw new Error('Invalid token');
   const data = parts[0] + '.' + parts[1];
@@ -122,7 +121,7 @@ async function jwtVerify(token, secret) {
 }
 
 // 签发管理员令牌
-async function issueAdminToken(username, secret) {
+export async function issueAdminToken(username, secret) {
   const now = Math.floor(Date.now() / 1000);
   return jwtSign(
     { username, role: 'admin', exp: now + TOKEN_TTL_SECONDS, iat: now },
@@ -131,7 +130,7 @@ async function issueAdminToken(username, secret) {
 }
 
 // ===== 默认数据（KV 不可用时的回退；与前端 CONFIG 中的展示默认值无关联）=====
-const DEFAULT_LINKS = [
+export const DEFAULT_LINKS = [
   { id: '1', name: '临渊羡鱼博客', url: 'https://blog.fnosi.top', fallback: '临', status: 'active' },
   { id: '2', name: '临渊羡鱼图床', url: 'https://imge.fnosi.top', fallback: '图', status: 'active' },
   { id: '3', name: '文件快递柜', url: 'https://file.fnosi.top', fallback: '📁', status: 'active' },
@@ -140,7 +139,7 @@ const DEFAULT_LINKS = [
   { id: '6', name: '临渊羡鱼标签页', url: 'https://tab.fnosi.top', fallback: '🏷️', status: 'active' }
 ];
 
-const DEFAULT_SETTINGS = {
+export const DEFAULT_SETTINGS = {
   title: '🌾 友邻聚落',
   subtitle: '临渊羡鱼 · 且行且歌',
   startDate: '2025-12-01 00:00:00'
