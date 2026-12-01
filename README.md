@@ -17,7 +17,7 @@
 - 📝 站点标题/副标题/建站日期自定义
 - 🔐 JWT 认证后台（登录限流 + 服务端令牌验证）
 - 🛡️ XSS 防护：渲染走 DOM API + `textContent`，不拼接 HTML
-- ☁️ 双平台部署：Cloudflare Pages/Workers ／ 腾讯云 EdgeOne Makers（同一仓库）
+- ☁️ 三平台部署：Cloudflare Pages ／ Cloudflare Workers ／ 腾讯云 EdgeOne Makers，共用同一份内核
 - 💾 增删改自动同步到 KV
 - 📱 响应式设计，适配移动端
 - ⚡ 首屏优化：链接数据注入 HTML（免等接口）、静态资源边缘缓存、图标按需小并发加载
@@ -30,10 +30,10 @@
 | 层级 | 技术 |
 |------|------|
 | 前端 | HTML5 + CSS3 + Vanilla JavaScript（零框架） |
-| 后端 | Cloudflare Workers（纯 JS，无外部依赖） |
-| 存储 | Cloudflare KV |
+| 后端 | 统一内核 `shared/api.js`（纯 JS、零依赖）+ 各平台薄适配层 |
+| 存储 | Cloudflare KV ／ EdgeOne KV（同一套键名 `NAV_LINKS`） |
 | 认证 | JWT（HMAC-SHA256） |
-| 部署 | Cloudflare Pages ／ 腾讯云 EdgeOne Makers（二选一，同一仓库均可） |
+| 部署 | Cloudflare Pages ／ Cloudflare Workers ／ 腾讯云 EdgeOne Makers（同一仓库均可，共用一份内核） |
 
 ---
 
@@ -41,36 +41,47 @@
 
 ```
 nav-iyqi/
-├── index.html              # 主导航页（内联样式/脚本，避免首屏 FOUC）
-├── admin.html              # 后台管理页
-├── admin.js                # 后台逻辑
+├── index.html                          # 主导航页（内联样式/脚本，避免首屏 FOUC）
+├── admin.html                          # 后台管理页
+├── admin.js                            # 后台逻辑
 │
-├── shared/
-│   ├── core.js             # 【唯一来源】后端平台无关逻辑（JWT/校验/默认数据）
-│   └── frontend.js         # 【唯一来源】前端公共层（存储键/接口路径/主题）
-├── scripts/build.js        # 统一构建入口：注入前端公共层 + 生成两平台后端产物
+├── shared/                             # 【唯一来源】三平台共用
+│   ├── core.js                         #   工具内核：JWT / 字段校验 / 默认数据
+│   ├── api.js                          #   业务内核：路由表 + 7 个端点 + 统一错误处理
+│   └── frontend.js                     #   前端公共层：存储键 / 接口路径 / 主题
 │
-├── _worker.js              # 【生成】Cloudflare Worker（勿手改）
-├── edge-functions/         # 【生成】EdgeOne 函数（勿手改）
-│   └── api/{health,links,settings}.js, api/auth/{login,verify}.js
-├── edgeone.json            # EdgeOne 部署配置
+├── _worker.js                          # Cloudflare 入口（Pages 与 Workers 共用，手写源）
+├── edge-functions/api/[[default]].js   # EdgeOne 入口（【生成】catch-all，内联内核）
+├── scripts/build.js                    # 构建：生成 EdgeOne 产物 + 注入前端公共层
 │
-├── wrangler.toml           # Cloudflare 部署配置
-├── .dev.vars.example       # 本地开发环境变量模板
-├── package.json            # 项目配置
-├── LICENSE                 # MIT 许可证
-└── README.md               # 说明文档
+├── wrangler.toml                       # 一份配置，同时支持 Pages 与 Workers
+├── edgeone.json                        # EdgeOne 部署配置
+├── .assetsignore                       # 静态资源发布排除表（防源码随站点发布）
+├── .dev.vars.example                   # 本地环境变量模板
+├── package.json
+├── LICENSE
+└── README.md
 ```
 
-> **生成物说明**：带【生成】标记的文件、以及 `index.html`/`admin.html` 中的
-> `@inject:frontend-common` 注入区，均由 `npm run build` 产出，**请勿手改**。
->
-> - 改后端逻辑（JWT/校验/接口）→ 改 `shared/core.js`
-> - 改存储键 / 接口路径 / 主题逻辑 → 改 `shared/frontend.js`
-> - 改完执行 `npm run build` 同步到所有产物
->
-> **为什么内联而不拆成外部文件**：`applyTheme` 必须首屏渲染前执行，外链会延迟导致
-> 主题闪白；内联 + 单一源生成可同时保证一致性与首屏速度。
+### 分层职责
+
+| 层 | 文件 | 三平台是否共享 |
+|---|---|---|
+| **业务内核** | `shared/api.js` | ✅ 完全同一份（路由/端点/限流/错误） |
+| **工具内核** | `shared/core.js` | ✅ 完全同一份（JWT/校验/默认数据） |
+| **平台入口** | `_worker.js`（Cloudflare）<br>`edge-functions/api/[[default]].js`（EdgeOne） | ❌ 各一份薄适配 |
+| **平台独有** | 边缘缓存 / HTML 首屏注入 / CSP（仅 Cloudflare） | EdgeOne 静态由平台托管 |
+
+### 只有两处是「生成产物」
+
+| 生成物 | 由谁生成 |
+|---|---|
+| `edge-functions/api/[[default]].js` | `npm run build`（内联内核，因 EdgeOne 不支持 import） |
+| `index.html` / `admin.html` 的 `@inject:frontend-common` 注入区 | `npm run build` |
+
+> `_worker.js` 是**手写源**，不是产物——它是 Cloudflare 平台入口，含平台独有的
+> 静态增强逻辑，直接改即可。改完无需重新生成，但改了 `shared/*` 后仍需 `npm run build`
+> 让 EdgeOne 产物同步。
 
 ---
 
@@ -143,16 +154,27 @@ wrangler pages secret put ADMIN_USERNAME
 
 ### 步骤 4：部署
 
+`wrangler.toml` 一份配置同时支持两种 Cloudflare 部署形态
+（`main` + `[assets] binding = "STATIC"`），`_worker.js` 也是同一份代码。
+
+**方式一：Cloudflare Pages**
+
 ```bash
-wrangler pages deploy .
+npm run deploy:pages     # = wrangler pages deploy . --project-name nav
 ```
 
-部署成功后会显示访问地址：
+也可在 Cloudflare 面板用 GitHub 集成自动部署：构建命令留空，输出目录填 `/`。
 
+**方式二：Cloudflare Workers**（需在面板为 Worker 绑定 KV，变量名 `NAV_LINKS`）
+
+```bash
+npm run deploy:workers   # = wrangler deploy
 ```
-✨ Deployment complete!
-🔗 https://nav-xxx.pages.dev
-```
+
+部署后会显示访问地址（`*.pages.dev` 或 `*.<子域>.workers.dev`）。
+
+> 两者代码完全相同，差异只在静态资源绑定名：Workers 用 `env.STATIC`，
+> Pages 隐式注入 `env.ASSETS`，`_worker.js` 用 `env.STATIC || env.ASSETS` 兼容。
 
 ### 步骤 5：配置自定义域名（可选）
 
@@ -348,13 +370,14 @@ npm install
 cp .dev.vars.example .dev.vars
 # 编辑 .dev.vars 填入实际值
 
-# 3. 启动开发服务器
-npx wrangler pages dev . --local
+# 3. 启动开发服务器（两种形态任选）
+npm run dev                  # Cloudflare Pages 形态
+npx wrangler dev --local     # Cloudflare Workers 形态
 # 访问 http://localhost:8788
 ```
 
 > `--local` 下 wrangler 会提供**本地 KV 模拟**，读写与线上一致（启动后访问
-> `/api/health` 应看到 `"kv": true`）。只有 KV 绑定异常时才回退默认链接数据。
+> `/api/health` 应看到 `"kvBound": true`）。
 
 ### 修改代码后重新生成产物
 
@@ -366,26 +389,57 @@ npm run build
 
 | 要改什么 | 改哪里 |
 |----------|--------|
-| 后端逻辑（JWT / 校验 / 接口） | `shared/core.js` |
+| 工具（JWT / 校验 / 默认数据） | `shared/core.js` |
+| 业务（路由 / 端点 / 限流 / 错误） | `shared/api.js` |
 | 存储键 / 接口路径 / 主题逻辑 | `shared/frontend.js` |
+| Cloudflare 入口与静态增强 | `_worker.js` |
 | 页面文案与样式 | `index.html` / `admin.html` |
-| 改完统一执行 | `npm run build` |
+| 改完统一执行 | `npm run build`（同步 EdgeOne 产物 + 前端注入） |
 
-> 生成物（`_worker.js`、`edge-functions/api/*.js`、以及两个 HTML 里的
+> 生成物（`edge-functions/api/[[default]].js`、以及两个 HTML 里的
 > `@inject:frontend-common` 注入区）**请勿手改**，下次构建会被覆盖。
+> `_worker.js` 是手写源，可直接修改。
 
 ---
 
 ## ☁️ 部署到腾讯云 EdgeOne Makers
 
-本项目同时支持 EdgeOne，与 Cloudflare 版并存于同一仓库（`_worker.js` 供 Cloudflare，
-`edge-functions/` 供 EdgeOne，互不干扰）。
+本项目同时支持 EdgeOne，与 Cloudflare 版**共用同一份业务内核**（`shared/api.js` + `shared/core.js`），
+仅入口适配不同：
+
+| 平台 | 入口文件 | 说明 |
+|---|---|---|
+| Cloudflare Pages | `_worker.js` | 静态增强 + API |
+| Cloudflare Workers | `_worker.js`（同一份） | 同上 |
+| 腾讯云 EdgeOne | `edge-functions/api/[[default]].js` | 仅 API（静态由平台托管） |
+
+EdgeOne 用单个 catch-all 文件 `[[default]].js` 接管 `/api/*` 全部子路径
+（5 个分散文件已合并为此 1 个）。该文件由 `npm run build` 生成，**已提交入库**，
+EdgeOne 部署时直接用，不需要构建。
 
 ### 步骤 1：创建项目
 1. 打开 <https://console.cloud.tencent.com/edgeone/makers>
 2. 创建项目 → **导入 Git 仓库** → 选本仓库、分支 `main`
-3. 构建命令**留空**（无需构建），输出目录填 `./`
+3. 构建命令**留空**（无需构建，产物已入库），输出目录填 `./`
 4. 部署
+
+**EdgeOne 部署只用到这些文件**（其余是 Cloudflare 专用，不会影响）：
+
+```
+index.html            # 页面
+admin.html
+admin.js
+edge-functions/
+└── api/
+    └── [[default]].js    # catch-all 边缘函数，接管 /api/* 全部请求
+edgeone.json          # EdgeOne 配置（项目名 + 输出目录）
+```
+
+> `edgeone.json` 内容：`{ "name": "nav", "outputDirectory": "./" }`
+> 静态资源由 EdgeOne 平台直接托管，`[[default]].js` 只处理 `/api/*`。
+
+> **改了 `shared/*` 之后**：先本地 `npm run build` 重新生成
+> `edge-functions/api/[[default]].js`，再推送到仓库，否则 EdgeOne 上跑的还是旧内核。
 
 ### 步骤 2：开通并绑定 KV（必须）
 1. 控制台 → **存储 - KV** → 首次需点「**立即申请**」开通（免费额度 1GB）
@@ -431,13 +485,16 @@ JWT_SECRET=至少32位随机字符串
 | 现象 | 原因 | 解决 |
 |------|------|------|
 | `kvSources` 两项都是 `undefined` / `absent` | 绑定未生效 | 步骤 2，变量名必须为 `NAV_LINKS` |
-| `contextEnvNAV_LINKS: "not-kv"` | 变量名对了但绑的不是 KV | 检查绑的是命名空间，不是其他资源 |
+| `kvSources.envNAV_LINKS: "absent"` 而 `globalNAV_LINKS` 也不是 `object` | 变量名对了但绑的不是 KV | 检查绑的是命名空间，不是其他资源 |
 | `kvBound: true` 但 `kvReadable: false` | 绑定成功但无读写权限 | 检查命名空间额度/权限 |
 | `envs` 中有 `false` | 环境变量缺失 | 步骤 3 补齐 |
 | 登录报「服务器未配置环境变量」 | 同上 | 同上 |
 | 保存报「KV 存储未绑定」 | 跑的是旧代码 | 控制台**重新部署**到最新提交 |
-| `/api/health` 404 | 函数目录未识别 | 确认仓库含 `edge-functions/api/health.js` |
+| `/api/health` 返回 404 | 函数目录未被识别 | 确认仓库含 `edge-functions/api/[[default]].js`（含方括号）|
+| `/api/health` 返回站点首页 HTML | 函数未生效，请求被当作静态资源 | 同上；另确认 `edgeone.json` 的 `outputDirectory` 为 `./` |
 | `kvProbeValue: "null"` | **这不是错误** | 探测键无数据而已，看 `kvBound` 即可 |
+| 改了后端行为但线上无变化 | 忘记重新生成 EdgeOne 产物 | 本地 `npm run build` 后重新推送 |
+| 后台保存后首页不刷新 | 浏览器缓存 | 已用 `Cache-Control: no-store` + 更新戳，刷新一次即可 |
 
 ---
 
@@ -483,6 +540,24 @@ A: 不会。`_worker.js` 供 Cloudflare，`edge-functions/` 供 EdgeOne，
 ---
 
 ## 🔄 更新日志
+
+### v1.3.0 (2026-12)
+
+**架构：三平台统一内核**
+
+- ☁️ 新增 Cloudflare Workers 部署支持（此前仅 Pages），与 Pages **共用同一份 `_worker.js`**
+- 🔧 业务逻辑收敛到 `shared/api.js`（路由表 + 7 端点 + 统一错误处理），三平台完全共享
+- 📦 EdgeOne 入口由 5 个分散文件（1315 行）合并为 1 个 catch-all `[[default]].js`（411 行），
+  消除 4 份重复适配层
+- ⚙️ `wrangler.toml` 一份配置同时支持 Pages 与 Workers：
+  `main` + `[assets] binding = "STATIC"`（用非保留名 `STATIC` 规避 Pages 的 `ASSETS` 冲突），
+  `_worker.js` 内 `env.STATIC || env.ASSETS` 双兼容
+- 🧹 `_worker.js` 413 → 96 行（薄入口）、`scripts/build.js` 576 → 79 行
+  （不再生成 `_worker.js`，只生成 EdgeOne 产物 + 前端注入）
+- 🛡️ 新增 `_worker.js` 敏感路径拦截：`/shared/`、`/scripts/`、`wrangler.toml` 等
+  不再随站点对外提供（`.assetsignore` 对 Pages Git 集成不生效，需代码层兜底）
+- ✨ 405/404 语义修正：路径存在但方法不支持返回 405，路径不存在返回 404
+- 📝 新增 `deploy:pages` / `deploy:workers` 脚本
 
 ### v1.2.0 (2026-11)
 
