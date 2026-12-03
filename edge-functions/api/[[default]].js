@@ -320,10 +320,14 @@ function json(data, status = 200, extraHeaders) {
 }
 
 // ===== 边缘缓存 =====
-// API 响应进边缘缓存，避免每次回源读存储：EdgeOne Blob 缓存未命中时回源约 1.3s，
-// 命中约 0.2s。后台写入时主动清除，最长 60s 兜底过期。
-// s-maxage 只让共享缓存（边缘）生效，浏览器侧 max-age=0 不缓存，
-// 否则后台改完数据，用户浏览器仍会拿旧值 60s。
+// API 响应进 Worker 内部缓存（caches.default），避免每次回源读存储：
+// EdgeOne Blob 缓存未命中时回源约 1.3s，命中约 0.2s。后台写入时主动清除。
+//
+// 两个响应头必须分开设：
+// - 给 cache.put 的副本：s-maxage=60（Cache API 要求有 s-maxage/max-age 才会存）
+// - 返回给客户端的：no-store（禁止 CDN 与浏览器缓存）
+//   否则 Cloudflare 面板的 Browser Cache TTL 会把整个响应缓到 CDN 层，
+//   后续请求根本不进 Worker，后台改数据后看不到（实测被覆盖成 max-age=14400）。
 const EDGE_CACHE_TTL = 60;
 
 function edgeCache() {
@@ -341,6 +345,14 @@ function edgeCacheKey(request) {
   return new Request(url.toString(), { method: 'GET' });
 }
 
+// 读成 ArrayBuffer 再重建两份响应：缓存体与客户端体各自独立，避免流被消费
+function rebuild(body, headers, cacheControl, marker) {
+  const r = new Response(body, { status: 200, headers: new Headers(headers) });
+  r.headers.set('Cache-Control', cacheControl);
+  if (marker) r.headers.set('X-Edge-Cache', marker);
+  return r;
+}
+
 async function withEdgeCache(request, build) {
   const cache = edgeCache();
   if (!cache) return build();
@@ -348,20 +360,16 @@ async function withEdgeCache(request, build) {
   try {
     const hit = await cache.match(key);
     if (hit) {
-      const r = new Response(hit.body, { status: hit.status, headers: new Headers(hit.headers) });
-      r.headers.set('X-Edge-Cache', 'HIT');
-      return r;
+      const body = await hit.arrayBuffer();
+      return rebuild(body, hit.headers, 'no-store', 'HIT');
     }
   } catch (e) { /* 缓存查询失败不影响主流程 */ }
   const resp = await build();
   if (resp.status !== 200) return resp;
   try {
-    const cached = new Response(resp.body, { status: 200, headers: new Headers(resp.headers) });
-    cached.headers.set('Cache-Control', 'public, max-age=0, s-maxage=' + EDGE_CACHE_TTL);
-    const toStore = cached.clone();
-    await cache.put(key, toStore);
-    cached.headers.set('X-Edge-Cache', 'MISS');
-    return cached;
+    const body = await resp.arrayBuffer();
+    await cache.put(key, rebuild(body, resp.headers, 's-maxage=' + EDGE_CACHE_TTL));
+    return rebuild(body, resp.headers, 'no-store', 'MISS');
   } catch (e) {
     return resp;
   }
