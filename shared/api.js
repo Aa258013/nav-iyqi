@@ -4,6 +4,7 @@
 // 约定：所有端点与工具函数统一收 (context) => Response，context = { request, env }。
 // 修改后必须运行：node scripts/build.js
 import { jwtVerify, issueAdminToken, TOKEN_TTL_SECONDS, validateLinks, sanitizeSettings, DEFAULT_LINKS, DEFAULT_SETTINGS } from './core.js';
+import { getStore } from './storage.js';
 
 export const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -33,16 +34,6 @@ export class ApiError extends Error {
 
 function hasKvMethods(value) {
   return !!value && typeof value.get === 'function' && typeof value.put === 'function';
-}
-
-// KV 绑定：优先 context.env.NAV_LINKS（Cloudflare / EdgeOne 挂载在 env 上的形态），
-// 再用全局变量 NAV_LINKS 兜底（EdgeOne 控制台绑定的变量名会注入为全局变量）。
-// 必须同时有 get 与 put 才算有效，避免绑定成普通字符串时误判为可用。
-export function getKV(context) {
-  const env = (context && context.env) || {};
-  if (hasKvMethods(env.NAV_LINKS)) return env.NAV_LINKS;
-  if (typeof NAV_LINKS !== 'undefined' && hasKvMethods(NAV_LINKS)) return NAV_LINKS;
-  return null;
 }
 
 // 登录限流的键：只认平台注入的真实客户端 IP。
@@ -100,24 +91,26 @@ async function readJsonBody(request) {
   }
 }
 
-async function readKV(context, key, fallback) {
-  const kv = getKV(context);
-  if (!kv) return { value: fallback, source: 'default' };
+// 统一读写：存储后端由 shared/storage.js 按 KV → ESA Blob → EdgeOne Blob 探测
+// source 字段回报实际驱动名（kv / esa-blob / edgeone-blob），便于排查
+async function readStore(context, key, fallback) {
+  const store = await getStore(context);
+  if (!store) return { value: fallback, source: 'default', driver: null };
   try {
-    const raw = await kv.get(key);
-    if (!raw) return { value: fallback, source: 'default' };
-    return { value: JSON.parse(raw), source: 'kv' };
+    const raw = await store.get(key);
+    if (!raw) return { value: fallback, source: 'default', driver: store.driver };
+    return { value: JSON.parse(raw), source: store.driver, driver: store.driver };
   } catch (e) {
     console.error('[api] 读取 ' + key + ' 失败:', e.message);
-    return { value: fallback, source: 'fallback' };
+    return { value: fallback, source: 'fallback', driver: store.driver };
   }
 }
 
-async function writeKV(context, key, value) {
-  const kv = getKV(context);
-  if (!kv) throw new ApiError('KV 存储未配置', 500);
+async function writeStore(context, key, value) {
+  const store = await getStore(context);
+  if (!store) throw new ApiError('存储未配置（KV 或 Blob 均不可用）', 500);
   try {
-    await kv.put(key, JSON.stringify(value));
+    await store.put(key, JSON.stringify(value));
   } catch (e) {
     console.error('[api] 保存 ' + key + ' 失败:', e.message);
     throw new ApiError('保存失败', 500);
@@ -125,44 +118,68 @@ async function writeKV(context, key, value) {
 }
 
 // ===== 端点 =====
+// 存储形态探测：把三种可能来源的形态逐项报告，便于一眼看出卡在哪
+function storageSources(context) {
+  const env = (context && context.env) || {};
+  const shape = (v, predicate) => {
+    if (v == null) return 'absent';
+    try { return predicate(v) ? 'object' : 'not-usable'; } catch (e) { return 'throw'; }
+  };
+  const isBlob = (x) => hasKvMethods(x) || (x && typeof x.get === 'function');
+  const globalOr = (name) => {
+    try {
+      return typeof globalThis[name] === 'undefined' ? 'undefined' : shape(globalThis[name], isBlob);
+    } catch (e) { return 'throw'; }
+  };
+  return {
+    envNAV_LINKS: shape(env.NAV_LINKS, hasKvMethods),
+    globalNAV_LINKS: globalOr('NAV_LINKS'),
+    envESA_BLOB: shape(env.ESA_BLOB, isBlob),
+    globalESA_BLOB: globalOr('ESA_BLOB')
+  };
+}
+
 async function handleHealth(context) {
   const env = (context && context.env) || {};
-  const kv = getKV(context);
-  const globalKv = typeof NAV_LINKS === 'undefined' ? null : NAV_LINKS;
+  const store = await getStore(context);
   const diagnostics = {
     // 平台标识由入口注入（cloudflare / edgeone），便于确认部署形态
     runtime: (context && context.runtime) || 'unknown',
-    kvBound: !!kv,
-    // 绑定排查用：逐项报告各取值来源的形态（不回显值）
-    kvSources: {
-      envNAV_LINKS: !env.NAV_LINKS ? 'absent' : (hasKvMethods(env.NAV_LINKS) ? 'object' : 'not-kv'),
-      globalNAV_LINKS: typeof NAV_LINKS === 'undefined'
-        ? 'undefined'
-        : (hasKvMethods(globalKv) ? 'object' : 'not-kv')
-    },
+    // 实际生效的存储后端：kv / esa-blob / edgeone-blob / null
+    storageDriver: store ? store.driver : null,
+    storageBound: !!store,
+    // 兼容旧字段
+    kvBound: !!store && store.driver === 'kv',
+    // 各来源形态（不回显值）
+    storageSources: storageSources(context),
     // 环境变量是否就位（只报有无）
     envs: {
       ADMIN_USERNAME: !!env.ADMIN_USERNAME,
       ADMIN_PASSWORD: !!env.ADMIN_PASSWORD,
       JWT_SECRET: !!env.JWT_SECRET
     },
-    // 绑定变量名必须与此处一致，否则取不到
-    expectedBindingName: 'NAV_LINKS'
+    expectedBindingName: 'NAV_LINKS（KV）／ ESA_BLOB（阿里云 Blob）'
   };
 
-  // KV 可用时实际读一次，确认权限正常
-  if (kv) {
+  // 实际读一次，确认权限正常（探测键不存在返回 null 属正常）
+  if (store) {
     try {
-      const probe = await kv.get('__health_probe__');
-      diagnostics.kvReadable = true;
-      diagnostics.kvProbeValue = probe === null ? 'null' : String(probe).substring(0, 40);
+      const probe = await store.get('__health_probe__');
+      const probeValue = probe === null ? 'null' : String(probe).substring(0, 40);
+      diagnostics.storageReadable = true;
+      diagnostics.storageProbeValue = probeValue;
+      // 旧字段：仅 KV 驱动下回报，避免其他后端冒充 KV
+      if (store.driver === 'kv') {
+        diagnostics.kvReadable = true;
+        diagnostics.kvProbeValue = probeValue;
+      }
     } catch (e) {
-      diagnostics.kvReadable = false;
-      diagnostics.kvReadError = e.message;
+      diagnostics.storageReadable = false;
+      diagnostics.storageReadError = e.message;
     }
   }
 
-  return json(Object.assign({ status: 'ok', timestamp: new Date().toISOString(), kv: !!kv }, diagnostics));
+  return json(Object.assign({ status: 'ok', timestamp: new Date().toISOString(), kv: !!store }, diagnostics));
 }
 
 async function handleLogin(context) {
@@ -188,7 +205,7 @@ async function handleVerify(context) {
 }
 
 async function handleGetLinks(context) {
-  const result = await readKV(context, 'links', DEFAULT_LINKS);
+  const result = await readStore(context, 'links', DEFAULT_LINKS);
   return json({ links: result.value, source: result.source });
 }
 
@@ -196,12 +213,12 @@ async function handlePutLinks(context) {
   const body = await readJsonBody(context.request);
   const result = validateLinks(body && body.links);
   if (result.error) return json({ error: result.error }, 400);
-  await writeKV(context, 'links', result.links);
+  await writeStore(context, 'links', result.links);
   return json({ success: true, message: '链接已保存', count: result.links.length });
 }
 
 async function handleGetSettings(context) {
-  const result = await readKV(context, 'settings', DEFAULT_SETTINGS);
+  const result = await readStore(context, 'settings', DEFAULT_SETTINGS);
   return json({ settings: result.value, source: result.source });
 }
 
@@ -209,7 +226,7 @@ async function handlePutSettings(context) {
   const body = await readJsonBody(context.request);
   const settings = body && body.settings;
   if (!settings || typeof settings !== 'object') return json({ error: '无效的数据格式' }, 400);
-  await writeKV(context, 'settings', sanitizeSettings(settings));
+  await writeStore(context, 'settings', sanitizeSettings(settings));
   return json({ success: true, message: '设置已保存' });
 }
 

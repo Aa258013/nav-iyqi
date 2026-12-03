@@ -33,15 +33,16 @@ export default async function onRequest(context){
 
 function buildEdgeOne() {
   const core = stripModuleSyntax(fs.readFileSync(path.join(SHARED, 'core.js'), 'utf8'));
+  const storage = stripModuleSyntax(fs.readFileSync(path.join(SHARED, 'storage.js'), 'utf8'));
   const api = stripModuleSyntax(fs.readFileSync(path.join(SHARED, 'api.js'), 'utf8'));
   const header =
     `// EdgeOne Makers Edge Function —— 路由 /api/*\n` +
-    `// EdgeOne 单文件函数不支持 import，故 shared/core.js + shared/api.js 去模块语法后内联于此。\n` +
+    `// EdgeOne 单文件函数不支持 import，故 shared/{core,storage,api}.js 去模块语法后内联于此。\n` +
     `// 本文件由 scripts/build.js 生成，请勿手改；修改源后运行：node scripts/build.js\n`;
 
   const outPath = path.join(ROOT, 'edge-functions', 'api', '[[default]].js');
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
-  fs.writeFileSync(outPath, header + '\n' + core + '\n' + api + EDGEONE_ROUTER);
+  fs.writeFileSync(outPath, header + '\n' + core + '\n' + storage + '\n' + api + EDGEONE_ROUTER);
   console.log('生成: edge-functions/api/[[default]].js');
 }
 

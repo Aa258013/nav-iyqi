@@ -31,7 +31,7 @@
 |------|------|
 | 前端 | HTML5 + CSS3 + Vanilla JavaScript（零框架） |
 | 后端 | 统一内核 `shared/api.js`（纯 JS、零依赖）+ 各平台薄适配层 |
-| 存储 | Cloudflare KV ／ EdgeOne KV（同一套键名 `NAV_LINKS`） |
+| 存储 | KV（Cloudflare/EdgeOne）／ ESA Blob（binding）／ EdgeOne Blob（SDK），自动探测降级 |
 | 认证 | JWT（HMAC-SHA256） |
 | 部署 | Cloudflare Pages ／ Cloudflare Workers ／ 腾讯云 EdgeOne Makers（同一仓库均可，共用一份内核） |
 
@@ -47,6 +47,7 @@ nav-iyqi/
 │
 ├── shared/                             # 【唯一来源】三平台共用
 │   ├── core.js                         #   工具内核：JWT / 字段校验 / 默认数据
+│   ├── storage.js                      #   存储抽象：KV / ESA Blob / EdgeOne Blob 自动探测
 │   ├── api.js                          #   业务内核：路由表 + 7 个端点 + 统一错误处理
 │   └── frontend.js                     #   前端公共层：存储键 / 接口路径 / 主题
 │
@@ -69,6 +70,7 @@ nav-iyqi/
 |---|---|---|
 | **业务内核** | `shared/api.js` | ✅ 完全同一份（路由/端点/限流/错误） |
 | **工具内核** | `shared/core.js` | ✅ 完全同一份（JWT/校验/默认数据） |
+| **存储抽象** | `shared/storage.js` | ✅ 完全同一份（KV / Blob 三驱动 + 降级） |
 | **平台入口** | `_worker.js`（Cloudflare）<br>`edge-functions/api/[[default]].js`（EdgeOne） | ❌ 各一份薄适配 |
 | **平台独有** | 边缘缓存 / HTML 首屏注入 / CSP（仅 Cloudflare） | EdgeOne 静态由平台托管 |
 
@@ -360,6 +362,72 @@ curl -X PUT https://your-domain.com/api/links \
 
 ---
 
+## 💾 存储后端
+
+存储层抽象在 `shared/storage.js`，对业务代码只暴露 `get / put / delete`。
+**固定优先级自动探测，无需配置**：
+
+```
+1. KV              ← 优先
+2. ESA Blob        ← 阿里云边缘加速（binding）
+3. EdgeOne Blob    ← 腾讯云（SDK）
+（都没有 → 返回 null，业务层降级为默认数据）
+```
+
+### 1. KV（Cloudflare / EdgeOne 默认）
+
+| 平台 | 绑定方式 |
+|---|---|
+| Cloudflare | `wrangler.toml` 的 `[[kv_namespaces]] binding = "NAV_LINKS"` |
+| EdgeOne | 控制台绑定命名空间，**变量名填 `NAV_LINKS`**（注入为全局变量） |
+
+### 2. ESA Blob（阿里云边缘安全加速）
+
+绑定名固定为 **`ESA_BLOB`**（代码会同时检查 `env.ESA_BLOB` 与全局 `ESA_BLOB`）。
+
+| 差异点 | 说明 |
+|---|---|
+| 读取 | `.get(key)` 返回**对象**，代码会自动调 `.text()` 取内容 |
+| 写入 | `.put(key, value)` |
+| 接口校验 | 绑定值必须是对象且有 `get` + `put`，误配成字符串会被跳过 |
+
+### 3. EdgeOne Blob（腾讯云，SDK 形态）
+
+依赖 `@edgeone/pages-blob`（已写入 `package.json`），通过 `getStore(namespace)` 获取。
+
+| 差异点 | 说明 |
+|---|---|
+| 写入方法 | **是 `.set()` 不是 `.put()`**（代码已兼容两者） |
+| 读取 | `.get(key)` 直接返回字符串 |
+| 加载方式 | **动态 import + try/catch**：Cloudflare 上没有该包 → import 失败 → 自动降级，不影响构建 |
+
+> 动态 import 用变量形式（`import(pkgName)`）是为了让打包器**跳过静态解析**，
+> 否则 Cloudflare 构建会因找不到包而失败。
+
+### 如何确认当前用了哪个后端
+
+访问 `/api/health`：
+
+```json
+{
+  "runtime": "cloudflare",
+  "storageDriver": "kv",          ← 实际生效的后端：kv / esa-blob / edgeone-blob / null
+  "storageBound": true,
+  "storageReadable": true,
+  "storageSources": {
+    "envNAV_LINKS": "object",
+    "globalNAV_LINKS": "undefined",
+    "envESA_BLOB": "absent",
+    "globalESA_BLOB": "undefined"
+  }
+}
+```
+
+`storageSources` 会逐项报告各来源的形态（`object` / `absent` / `not-usable`），
+一眼看出绑定是否生效、类型是否正确。
+
+---
+
 ## 🧪 本地开发
 
 ```bash
@@ -540,6 +608,20 @@ A: 不会。`_worker.js` 供 Cloudflare，`edge-functions/` 供 EdgeOne，
 ---
 
 ## 🔄 更新日志
+
+### v1.4.0 (2026-12)
+
+- 💾 新增 **Blob 存储后端**（参考 OpenList-Worker 的驱动设计）：
+  - **ESA Blob**（阿里云，binding 形态）：`get()` 返回对象需 `.text()`，写入用 `.put()`
+  - **EdgeOne Blob**（腾讯云，SDK 形态）：依赖 `@edgeone/pages-blob`，写入用 `.set()`
+  - 统一抽象到 `shared/storage.js`，业务代码只认 `get / put / delete`
+- 🔀 **固定优先级自动探测**：KV → ESA Blob → EdgeOne Blob → 默认数据
+  （不做成可配置项，避免环境变量膨胀）
+- 🛡️ 接口校验 `isKvLike`/`isBlobLike`：绑定名被误配成字符串时跳过，不会报
+  `xxx.get is not a function`
+- 🔍 `/api/health` 新增 `storageDriver` / `storageSources` 字段，逐项报告各后端形态
+- ⚙️ EdgeOne Blob SDK 用**变量形式动态 import**，让打包器跳过静态解析，
+  保证 Cloudflare 构建不受影响（缺包时运行时降级）
 
 ### v1.3.0 (2026-12)
 

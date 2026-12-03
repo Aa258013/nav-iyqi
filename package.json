@@ -23,5 +23,8 @@
   "license": "MIT",
   "devDependencies": {
     "wrangler": "^3.0.0"
+  },
+  "dependencies": {
+    "@edgeone/pages-blob": "^0.0.20"
   }
 }
