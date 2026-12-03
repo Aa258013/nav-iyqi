@@ -215,8 +215,7 @@ async function getEdgeOneBlobStore(namespace) {
   try {
     // 用变量形式做动态 import：让打包器无法静态解析，从而不在 Cloudflare 构建期报错。
     // Cloudflare 没有这个包 → 运行时 import 失败 → catch 降级；EdgeOne 有则正常使用。
-    const pkgName = '@edgeone/' + 'pages-blob';
-    const mod = await import(/* @vite-ignore */ pkgName);
+    const mod = await import('@edgeone/pages-blob');
     if (!mod || typeof mod.getStore !== 'function') return null;
     const store = mod.getStore(namespace || 'default');
     return isBlobLike(store) ? store : null;

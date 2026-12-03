@@ -33,7 +33,13 @@ export default async function onRequest(context){
 
 function buildEdgeOne() {
   const core = stripModuleSyntax(fs.readFileSync(path.join(SHARED, 'core.js'), 'utf8'));
-  const storage = stripModuleSyntax(fs.readFileSync(path.join(SHARED, 'storage.js'), 'utf8'));
+  // EdgeOne 的构建器能静态解析包名，故把源里的「变量形式动态 import」
+  // 换成字符串形式（Cloudflare 侧仍需变量形式，避免打包器尝试解析而失败）
+  const storage = stripModuleSyntax(fs.readFileSync(path.join(SHARED, 'storage.js'), 'utf8'))
+    .replace(
+      /const pkgName = '@edgeone\/' \+ 'pages-blob';\s*\n\s*const mod = await import\(\/\* @vite-ignore \*\/ pkgName\);/,
+      "const mod = await import('@edgeone/pages-blob');"
+    );
   const api = stripModuleSyntax(fs.readFileSync(path.join(SHARED, 'api.js'), 'utf8'));
   const header =
     `// EdgeOne Makers Edge Function —— 路由 /api/*\n` +
