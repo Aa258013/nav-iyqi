@@ -24,6 +24,62 @@ export function json(data, status = 200, extraHeaders) {
   });
 }
 
+// ===== 边缘缓存 =====
+// API 响应进边缘缓存，避免每次回源读存储：EdgeOne Blob 缓存未命中时回源约 1.3s，
+// 命中约 0.2s。后台写入时主动清除，最长 60s 兜底过期。
+// s-maxage 只让共享缓存（边缘）生效，浏览器侧 max-age=0 不缓存，
+// 否则后台改完数据，用户浏览器仍会拿旧值 60s。
+const EDGE_CACHE_TTL = 60;
+
+function edgeCache() {
+  try {
+    return typeof caches !== 'undefined' && caches.default ? caches.default : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+// 规范化 key：忽略 query，保证 GET 读取与 PUT 清除命中同一个 key
+function edgeCacheKey(request) {
+  const url = new URL(request.url);
+  url.search = '';
+  return new Request(url.toString(), { method: 'GET' });
+}
+
+async function withEdgeCache(request, build) {
+  const cache = edgeCache();
+  if (!cache) return build();
+  const key = edgeCacheKey(request);
+  try {
+    const hit = await cache.match(key);
+    if (hit) {
+      const r = new Response(hit.body, { status: hit.status, headers: new Headers(hit.headers) });
+      r.headers.set('X-Edge-Cache', 'HIT');
+      return r;
+    }
+  } catch (e) { /* 缓存查询失败不影响主流程 */ }
+  const resp = await build();
+  if (resp.status !== 200) return resp;
+  try {
+    const cached = new Response(resp.body, { status: 200, headers: new Headers(resp.headers) });
+    cached.headers.set('Cache-Control', 'public, max-age=0, s-maxage=' + EDGE_CACHE_TTL);
+    const toStore = cached.clone();
+    await cache.put(key, toStore);
+    cached.headers.set('X-Edge-Cache', 'MISS');
+    return cached;
+  } catch (e) {
+    return resp;
+  }
+}
+
+async function purgeEdgeCache(request) {
+  const cache = edgeCache();
+  if (!cache) return;
+  try {
+    await cache.delete(edgeCacheKey(request));
+  } catch (e) { /* 清除失败交给 TTL 兜底 */ }
+}
+
 // 业务异常：status 决定 HTTP 状态码；非本类的异常一律按 500 处理
 export class ApiError extends Error {
   constructor(message, status = 400) {
@@ -205,8 +261,10 @@ async function handleVerify(context) {
 }
 
 async function handleGetLinks(context) {
-  const result = await readStore(context, 'links', DEFAULT_LINKS);
-  return json({ links: result.value, source: result.source });
+  return withEdgeCache(context.request, async () => {
+    const result = await readStore(context, 'links', DEFAULT_LINKS);
+    return json({ links: result.value, source: result.source });
+  });
 }
 
 async function handlePutLinks(context) {
@@ -214,12 +272,15 @@ async function handlePutLinks(context) {
   const result = validateLinks(body && body.links);
   if (result.error) return json({ error: result.error }, 400);
   await writeStore(context, 'links', result.links);
+  await purgeEdgeCache(context.request);
   return json({ success: true, message: '链接已保存', count: result.links.length });
 }
 
 async function handleGetSettings(context) {
-  const result = await readStore(context, 'settings', DEFAULT_SETTINGS);
-  return json({ settings: result.value, source: result.source });
+  return withEdgeCache(context.request, async () => {
+    const result = await readStore(context, 'settings', DEFAULT_SETTINGS);
+    return json({ settings: result.value, source: result.source });
+  });
 }
 
 async function handlePutSettings(context) {
@@ -227,6 +288,7 @@ async function handlePutSettings(context) {
   const settings = body && body.settings;
   if (!settings || typeof settings !== 'object') return json({ error: '无效的数据格式' }, 400);
   await writeStore(context, 'settings', sanitizeSettings(settings));
+  await purgeEdgeCache(context.request);
   return json({ success: true, message: '设置已保存' });
 }
 

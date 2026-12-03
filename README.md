@@ -404,6 +404,22 @@ curl -X PUT https://your-domain.com/api/links \
 > 动态 import 用变量形式（`import(pkgName)`）是为了让打包器**跳过静态解析**，
 > 否则 Cloudflare 构建会因找不到包而失败。
 
+### 边缘缓存（API 层）
+
+`GET /api/links`、`GET /api/settings` 的响应会写入边缘缓存（Cache API），
+缓存 60 秒；后台 PUT 保存后立即清除对应缓存。
+
+| 场景 | 行为 |
+|---|---|
+| 缓存命中 | 直接返回，**不读存储**（EdgeOne Blob 从 1.3s 降到 ~0.2s） |
+| 缓存未命中 | 读存储 → 写缓存 → 返回 |
+| 后台保存 | `PUT` 成功后清除缓存，下次请求立即拿到新数据 |
+| 浏览器侧 | `max-age=0` **不缓存**，避免改完数据后用户仍看旧值 60 秒 |
+
+响应头 `X-Edge-Cache: HIT / MISS` 可直接判断是否命中。
+
+> 缓存 key 会忽略 query 参数，避免 `?t=xxx` 产生碎片、也保证 PUT 能清到 GET 的缓存。
+
 ### 如何确认当前用了哪个后端
 
 访问 `/api/health`：
@@ -608,6 +624,16 @@ A: 不会。`_worker.js` 供 Cloudflare，`edge-functions/` 供 EdgeOne，
 ---
 
 ## 🔄 更新日志
+
+### v1.4.1 (2026-12)
+
+- ⚡ **API 边缘缓存**：`GET /api/links`、`GET /api/settings` 响应写入 Cache API
+  - 缓存命中不读存储，EdgeOne Blob 场景从 ~1.3s 降至 ~0.2s
+  - `PUT` 保存后主动清除缓存；`max-age=0, s-maxage=60` 只让边缘缓存，
+    浏览器不缓存，后台改完立即生效
+  - 响应头 `X-Edge-Cache: HIT/MISS` 便于诊断
+- 🔍 定位 EdgeOne API 延迟根因：**不是 Blob 慢**（最快 200ms，快于 KV 的 285ms），
+  而是 Blob「最终一致」模型下边缘缓存未命中要回源（~1.3s）；导航站访问频率低导致缓存难热
 
 ### v1.4.0 (2026-12)
 
